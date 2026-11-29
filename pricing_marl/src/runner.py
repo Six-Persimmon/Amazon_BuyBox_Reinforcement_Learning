@@ -101,7 +101,15 @@ def run_experiment_batch(
                 setattr(cfg, key, value)
             else:
                 print(f"Warning: Config has no attribute '{key}', ignoring.")
-        
+
+        # Seller-level reset: validate against this N and store the explicit
+        # per-seller list, so Config_N_x.json records exactly who has reset.
+        # Left as None for baseline runs.
+        if cfg.reset_by_seller is not None:
+            cfg.reset_by_seller = [int(flag) for flag in cfg.get_reset_flags()]
+            cfg.get_reset_target_idx()
+            print(f"        [Reset] reset_by_seller={cfg.reset_by_seller}, reset_target={cfg.reset_target}")
+
 
         
         # ==================================================

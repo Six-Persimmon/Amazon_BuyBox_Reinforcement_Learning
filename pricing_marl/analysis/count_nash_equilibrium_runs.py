@@ -32,7 +32,7 @@ if str(PRICING_ROOT) not in sys.path:
 
 from src.config import Config
 from src.environment import compute_nash_and_monopoly_static, get_demand_and_profit_static
-from src.strategies import get_strategy_function
+from src.strategies import seller_level_next_index
 
 
 EXPERIMENT_DIR_PATTERN = re.compile(
@@ -144,7 +144,11 @@ def simulate_k_block(
     action_indices: list[int],
 ) -> tuple[pd.DataFrame, int]:
     current_indices = [int(start_state_idx)] * config.num_sellers
-    strategy_funcs = [get_strategy_function(config.active_strategies[action_idx]) for action_idx in action_indices]
+    strategy_ids = [config.active_strategies[action_idx] for action_idx in action_indices]
+    # Seller-level reset (2026-11-29): flags and target come from the run's
+    # Config JSON; both default to "no reset" for results produced before then.
+    reset_flags = config.get_reset_flags()
+    reset_target_idx = config.get_reset_target_idx()
     rows = []
 
     for step_in_k in range(config.K):
@@ -169,9 +173,16 @@ def simulate_k_block(
         rows.append(row)
 
         next_indices = []
-        for seller_id, strategy_func in enumerate(strategy_funcs):
+        for seller_id, strategy_id in enumerate(strategy_ids):
             others = current_indices[:seller_id] + current_indices[seller_id + 1 :]
-            next_idx = strategy_func(current_indices[seller_id], min(others), config.num_grids)
+            next_idx = seller_level_next_index(
+                strategy_id,
+                current_indices[seller_id],
+                min(others),
+                config.num_grids,
+                reset=bool(reset_flags[seller_id]),
+                reset_target_idx=reset_target_idx,
+            )
             next_indices.append(int(next_idx))
         current_indices = next_indices
 

@@ -18,7 +18,9 @@ Everything in this folder is server-side tooling:
 | `exp07_no_collapse_scrc.sbatch` | exp07 no-state-collapse robustness → `data/results_exp07` |
 | `exp08_async_poisson_scrc.sbatch` | exp08 async Poisson clocks → `data/results_exp08` |
 | `exp09_calvano_ladder_scrc.sbatch` | exp09 Calvano ladder / mechanism decomposition → `data/results_exp09` (§8) |
+| `exp10_seller_reset_main_scrc.sbatch`, `exp11_reset_mixed_n3_scrc.sbatch`, `exp12_reset_target_pm_scrc.sbatch` | seller-level reset experiments → `data/results_exp10/11/12` (§9) |
 | `progress_report.py` | progress monitor for exp02-style result trees |
+| `exp10_12_progress_report.py` | progress monitor for exp10–exp12 (`--exp 10|11|12`) |
 | `exp0{3,4,5,6,7,8,9}_progress_report.py` | progress monitors for exp03–exp09 |
 | `fix_initial_qtables.py` | one-off repair tool for old buggy `init` Q-snapshots (kept for reference) |
 
@@ -253,3 +255,75 @@ The optional low-β arm (Extention_Plan.md §4.5) is the same job with
 `PRICING_MARL_EXP09_BETA=1e-6` and
 `PRICING_MARL_EXP09_RESULTS_DIR=$PWD/data/results_exp09_lowbeta`; it is **not**
 part of the scheduled round.
+
+## 9. exp10 / exp11 / exp12 — seller-level reset (2026-11)
+
+Reset is now a seller attribute (see the main README). Three jobs, all on the
+core `src/` engine with `converge_period = 100,000`:
+
+| Job | Runs | Rough wall time on 32 cores |
+|---|---|---|
+| exp10 `rall` (all sellers reset) | 50,000 | ~0.5 day |
+| exp10 `rnone` (3-rule baseline, same convergence rule) | 50,000 | ~1.5–2 days |
+| exp11 (N = 3, four reset configurations) | 12,000 | ~4–6 h |
+| exp12 (reset target `p^M`) | 600 | < 30 min |
+
+Wall times are extrapolated from laptop timings, not measured on the cluster.
+
+```bash
+# 0. from the laptop: upload code (no data, no docs)
+cd ~/Documents/GitHub/Amazon_BuyBox_Reinforcement_Learning
+rsync -av --exclude '__pycache__' --exclude '.DS_Store' \
+  --exclude 'data' --exclude 'analysis/figures' --exclude 'docs' \
+  pricing_marl/ sl9818@login.scrc.nyu.edu:~/bigdata/pricing_marl/
+
+# 1. on the cluster: validate the engine (about a minute, login node is fine)
+cd ~/bigdata/pricing_marl
+~/.conda/envs/pricing_marl/bin/python tests/test_seller_reset_engine.py
+
+# 2. smoke test (a few minutes), then inspect and delete the smoke folder
+PRICING_MARL_EXP11_RESULTS_DIR=$PWD/data/results_exp11_smoke \
+PRICING_MARL_EXP11_FILTER_MU=0.13 PRICING_MARL_EXP11_FILTER_K=30 \
+PRICING_MARL_EXP11_ROUNDS_PER_CONFIG=2 PRICING_MARL_EXP11_MAX_EPISODES=3000 \
+PRICING_MARL_EXP11_CONVERGE_PERIOD=500 PRICING_MARL_EXP11_EVAL_H=120 \
+sbatch hpc/exp11_reset_mixed_n3_scrc.sbatch
+python hpc/exp10_12_progress_report.py --exp 11 --root data/results_exp11_smoke --rounds 2
+rm -rf data/results_exp11_smoke
+
+# 3. real runs: four independent jobs (exp10 split by arm so they run side by side)
+PRICING_MARL_EXP10_EXPERIMENT_SET=rall  sbatch hpc/exp10_seller_reset_main_scrc.sbatch
+PRICING_MARL_EXP10_EXPERIMENT_SET=rnone sbatch hpc/exp10_seller_reset_main_scrc.sbatch
+sbatch hpc/exp11_reset_mixed_n3_scrc.sbatch
+sbatch hpc/exp12_reset_target_pm_scrc.sbatch
+
+# 4. monitor
+squeue -u $USER
+python hpc/exp10_12_progress_report.py --exp 10     # expected 100,000 paired (50,000 per arm)
+python hpc/exp10_12_progress_report.py --exp 11     # expected 12,000 paired
+python hpc/exp10_12_progress_report.py --exp 12     # expected 600 paired
+```
+
+Notes:
+
+- Because step 3 passes an env var on the `sbatch` line and the scripts use
+  `--export=ALL`, each exp10 job only runs its own arm. Never submit two jobs
+  that cover the same arm at the same time: both would write the same files.
+- A job that is killed or times out can be resubmitted as is; finished run
+  ids are skipped. To go faster, split an arm further by N, e.g.
+  `PRICING_MARL_EXP10_EXPERIMENT_SET=rnone PRICING_MARL_EXP10_FILTER_N=10 sbatch ...`
+  (again, no two jobs on the same arm *and* N).
+- New lookup tables carry a `_rst<flags>` suffix (plus `_rtM` for exp12) and
+  are computed on first use; the `rnone` and `r000` arms reuse the existing
+  baseline tables.
+- To reproduce the paper's original convergence rule instead, add
+  `PRICING_MARL_EXP10_CONVERGE_PERIOD=10000` (same variable name with
+  `EXP11` / `EXP12`) and point `..._RESULTS_DIR` at a separate folder.
+
+Download from the laptop when done:
+
+```bash
+for e in exp10 exp11 exp12; do
+  rsync -av sl9818@login.scrc.nyu.edu:~/bigdata/pricing_marl/data/results_$e/ \
+    ~/Documents/GitHub/Amazon_BuyBox_Reinforcement_Learning/pricing_marl/data/results_$e/
+done
+```

@@ -230,6 +230,33 @@ decision 12a); the superseded runs are in
 Design rationale and decisions for exp06–09:
 [Extention_Plan.md](Extention_Plan.md).
 
+### exp10 / exp11 / exp12 — Seller-level reset (2026-11, post-MKSC revision)
+Built on `src/` with two new `Config` fields. Reset is no longer a fourth rule
+(`Undercut+Reset`) but an **attribute of the seller**: every seller chooses
+among Undercut / Match / Above, and a reset-enabled seller jumps to the reset
+target whenever the lowest competitor price is at the grid floor, whichever
+rule it is running.
+
+- `reset_by_seller`: `None` (baseline, unchanged behaviour), `"all"`, or a
+  list of 0/1 per seller (mixed markets).
+- `reset_target`: `"ceiling"` (top grid point, default) or `"monopoly"`
+  (the `p^M` grid point).
+
+| Script | Design | Output |
+|---|---|---|
+| `experiments/exp10_seller_reset_main.py` | arms `rall` (all sellers reset) and `rnone` (none); `N ∈ {2,3,5,7,10}` × 10 mu × 10 K × 100 seeds. Replaces the old 4-rule arm of exp02. | `data/results_exp10` |
+| `experiments/exp11_reset_mixed_n3.py` | `N = 3`; arms `r000`, `r100`, `r110`, `r111` (0/1/2/3 reset-enabled sellers); 10 mu × 10 K × 30 seeds | `data/results_exp11` |
+| `experiments/exp12_reset_target_pm.py` | arm `rallpm`: all reset, target `p^M`; `N ∈ {3,10}`, `K = 30`, 10 mu × 30 seeds | `data/results_exp12` |
+
+All three share `experiments/reset_exp_common.py` and use
+`converge_period = 100,000` (not exp02's 10,000; override with
+`PRICING_MARL_EXP<NN>_CONVERGE_PERIOD`). In mixed markets the lookup table
+only pools sellers with the same reset flag, and each seller type gets its
+own heuristic Q-initialization. Engine validation:
+`python tests/test_seller_reset_engine.py`. How to run on the cluster:
+[hpc/HPC_GUIDE.md](hpc/HPC_GUIDE.md) §9. Pre-change copies of the modified
+engine files: `archive/2026-11-29_pre_seller_reset/`.
+
 ### exp01 — Early exploratory study
 `experiments/exp01_initial_study.py` — first-pass batch runs over a few
 strategy sets at fixed `mu`. Superseded by exp02; kept for reference only.

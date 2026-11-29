@@ -87,9 +87,16 @@ class PricingEnvironment:
         # Only print in main process to avoid spam
         # print(f"[Env] Grid: [{self.price_grid[0]:.3f} ... {self.price_grid[-1]:.3f}]")
 
-        # 3. Lookup Table
+        # 3. Seller-level reset (added 2026-11-29). All zeros = baseline.
+        # Sellers with the same flag are exchangeable, so the lookup table is
+        # stored in a canonical order: flags sorted, actions sorted within flag.
+        self.reset_flags = self.cfg.get_reset_flags()
+        self.canon_reset_flags = tuple(sorted(self.reset_flags))
+        self.reset_target_idx = self.cfg.get_reset_target_idx()
+
+        # 4. Lookup Table
         self.lookup_table = self._get_or_create_lookup_table()
-        
+
     def _get_demand_and_profit(self, prices):
         return get_demand_and_profit_static(
             prices, self.cfg.a_val, self.cfg.mu, self.cfg.a0, self.cfg.c_val
@@ -108,13 +115,25 @@ class PricingEnvironment:
         self.monopoly_idx = self.cfg.num_grids - 2
         return price_grid
 
+    def _next_index(self, func, reset_flag, my_idx, others_min):
+        """One rule step for one seller, with the seller-level reset override."""
+        if reset_flag and others_min == 0:
+            return self.reset_target_idx
+        return func(my_idx, others_min, self.cfg.num_grids)
+
     def canonicalize_actions(self, actions):
         """
         Canonicalize only the action profile (state is now a single lowest price index).
         Returns the sorted actions, a permutation to sorted order, and an inverse permutation
         to recover original agent ordering.
+
+        Sellers are sorted by (reset flag, action), so only sellers with the
+        same reset flag are treated as interchangeable. Canonical position j
+        therefore always carries flag self.canon_reset_flags[j]. When all flags
+        are equal this is the original sort-by-action.
         """
-        perm = sorted(range(len(actions)), key=lambda i: actions[i])
+        flags = self.reset_flags
+        perm = sorted(range(len(actions)), key=lambda i: (flags[i], actions[i]))
         canon_actions = tuple(actions[i] for i in perm)
         inv_perm = [0] * len(actions)
         for canon_pos, original_pos in enumerate(perm):
@@ -125,14 +144,23 @@ class PricingEnvironment:
         """
         Number of distinct permutations represented by a canonical action multiset.
         Used for weighting heuristic Q initialization to mimic uniform random opponents.
+
+        Permutations only mix sellers with the same reset flag, so this is a
+        product of multinomials, one per flag group. With a single group it is
+        the original N! / prod(freq!).
         """
         counts = {}
-        for a in canon_actions:
-            counts[a] = counts.get(a, 0) + 1
+        group_sizes = {}
+        for flag, a in zip(self.canon_reset_flags, canon_actions):
+            counts[(flag, a)] = counts.get((flag, a), 0) + 1
+            group_sizes[flag] = group_sizes.get(flag, 0) + 1
+        numer = 1
+        for size in group_sizes.values():
+            numer *= factorial(size)
         denom = 1
         for freq in counts.values():
             denom *= factorial(freq)
-        return factorial(len(canon_actions)) // denom
+        return numer // denom
 
     # ==========================================
     # --- LOOKUP TABLE ---
@@ -147,7 +175,8 @@ class PricingEnvironment:
             f"mu{self.cfg.mu}_a{self.cfg.a_val}_c{self.cfg.c_val}_a0{self.cfg.a0}_"
             f"xi{self.cfg.xi}_K{self.cfg.K}_"
             f"strats{strats_str}_stateLow"
-            f"{'_floorC' if self.grid_floor_applied else ''}.pkl"  # <--- explicitly named e.g. strats0_1_3.pkl
+            f"{'_floorC' if self.grid_floor_applied else ''}"
+            f"{self.cfg.get_reset_string()}.pkl"  # <--- explicitly named e.g. strats0_1_3.pkl; reset suffix is empty for baseline
         )
         file_path = self.cfg.lookup_dir / filename
 
@@ -208,6 +237,8 @@ class PricingEnvironment:
                     get_strategy_function(self.cfg.active_strategies[a_idx])
                     for a_idx in canon_actions
                 ]
+                # Canonical position i carries reset flag canon_flags[i].
+                canon_flags = self.canon_reset_flags
 
                 # 实际运行中，K步迭代里是按照“其他seller的最低价格”、自己当前的price index、和自己选择的策略函数来决定下一步价格索引的
                 for _ in range(self.cfg.K):
@@ -215,7 +246,7 @@ class PricingEnvironment:
                     for i in range(self.cfg.num_sellers):
                         others = current_indices[:i] + current_indices[i+1:]
                         others_min = min(others)
-                        p_next = current_funcs[i](current_indices[i], others_min, self.cfg.num_grids)
+                        p_next = self._next_index(current_funcs[i], canon_flags[i], current_indices[i], others_min)
                         next_indices.append(p_next)
 
                     current_indices = next_indices
@@ -306,7 +337,8 @@ class PricingEnvironment:
                 # 每个人看到的是 excludes i 的 min price
                 others = current_indices[:i] + current_indices[i+1:]
                 others_min = min(others)
-                p_next_idx = current_funcs[i](current_indices[i], others_min, self.cfg.num_grids)
+                # Original seller order here, so use the per-seller flags directly.
+                p_next_idx = self._next_index(current_funcs[i], self.reset_flags[i], current_indices[i], others_min)
                 next_indices.append(p_next_idx)
             current_indices = next_indices
 

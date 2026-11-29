@@ -62,6 +62,22 @@ def get_strategy_function(action_id: int):
         raise ValueError(f"Action ID {action_id} not defined.")
     return ID_TO_FUNC[action_id]
 
+def seller_level_next_index(action_id, my_idx, others_min_idx, n_grids,
+                            reset=False, reset_target_idx=None):
+    """
+    Next price index for a seller running rule `action_id`, with seller-level
+    reset (added 2026-11-29).
+
+    Reset is an attribute of the seller, not of the rule: if `reset` is True
+    and the lowest competitor price is at the grid floor, the seller jumps to
+    `reset_target_idx` (default: the top grid point) regardless of the rule.
+    Otherwise the rule applies unchanged. With reset=False this is exactly
+    get_strategy_function(action_id)(...).
+    """
+    if reset and others_min_idx == 0:
+        return n_grids - 1 if reset_target_idx is None else reset_target_idx
+    return get_strategy_function(action_id)(my_idx, others_min_idx, n_grids)
+
 def get_strategy_name(action_id: int):
     """Retrieve name by Integer ID."""
     return ID_TO_NAME.get(action_id, f"Unknown({action_id})")

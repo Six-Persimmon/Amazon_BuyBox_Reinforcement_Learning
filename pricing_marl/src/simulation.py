@@ -4,7 +4,7 @@ from tqdm import tqdm
 
 from src.config import Config
 from src.environment import PricingEnvironment
-from src.agent import QAgent, calculate_heuristic_init_values
+from src.agent import QAgent, calculate_heuristic_init_values_by_seller
 
 def _build_q_snapshot_df(
     agents,
@@ -67,8 +67,13 @@ def run_simulation(
     env = PricingEnvironment(config)
     
     # 2. Initialize Agents (Heuristic Init)
-    init_q = calculate_heuristic_init_values(env, config)
-    agents = [QAgent(i, config, initial_Q_table=init_q) for i in range(config.num_sellers)]
+    # One prior per seller: identical across sellers unless they differ in
+    # reset_by_seller (mixed markets), in which case each type gets its own.
+    init_q_by_seller = calculate_heuristic_init_values_by_seller(env, config)
+    agents = [
+        QAgent(i, config, initial_Q_table=init_q_by_seller[i])
+        for i in range(config.num_sellers)
+    ]
 
     q_snapshot_init_df = None
     if return_q_snapshot:
