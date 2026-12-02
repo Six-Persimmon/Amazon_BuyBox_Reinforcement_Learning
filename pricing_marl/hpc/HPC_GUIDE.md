@@ -270,6 +270,24 @@ core `src/` engine with `converge_period = 100,000`:
 
 Wall times are extrapolated from laptop timings, not measured on the cluster.
 
+**Measured on 2026-11-29 (first submission) — read this before reusing the table above:**
+
+- 32 cores / 32G was not available. The `def` partition has four nodes (34, 14,
+  16, 18 cores) and another user's jobs held 12 cores and ~230G on each, leaving
+  about 7.3G of requestable memory per node. Resources were therefore overridden
+  on the command line, without editing the sbatch files:
+  `sbatch --nodelist=<node> --cpus-per-task=<n> --mem=<at most 7G> hpc/<file>.sbatch`
+- Memory: about 130 MB per parallel worker (one `sstat` sample, exp12, 4 workers).
+- Speed: one cluster core is roughly one third of a laptop core (from the first
+  63 exp12 runs). Multiply the per-core cost behind the table by about 3:
+  roughly 190 s per run for exp10 `rnone`, 55 s for `rall`, 60–75 s for exp11.
+- exp10 at 100 seeds does not fit the 4-day limit on 20 cores (`rnone`) or
+  6 cores (`rall`). Run it in two passes: first
+  `PRICING_MARL_EXP10_ROUNDS_PER_CONFIG=30` (covers the whole grid), then the
+  same command without that variable to add seeds 30–99.
+- exp11 has a 2-day limit in its sbatch file; on 4 cores it needs about
+  2–2.5 days. Pass `--time=4-00:00:00` on the command line.
+
 ```bash
 # 0. from the laptop: upload code (no data, no docs)
 cd ~/Documents/GitHub/Amazon_BuyBox_Reinforcement_Learning
