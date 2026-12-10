@@ -257,23 +257,16 @@ own heuristic Q-initialization. Engine validation:
 [hpc/HPC_GUIDE.md](hpc/HPC_GUIDE.md) §9. Pre-change copies of the modified
 engine files: `archive/2026-11-29_pre_seller_reset/`.
 
-Analysis of exp10–12 (2026-12-01; all scripts read a cached per-run summary,
-`data/analysis_cache/run_summary_<results_dir>.parquet`, built and refreshed
-incrementally by `analysis/run_summary.py`):
-
-```bash
-python analysis/run_summary.py --results-dir-name results_exp10      # refresh the cache after a download
-python analysis/viz_heatmap_k_mu_by_n_pub.py --min-runs 30           # K x mu heatmaps per N: arms rnone, rall
-python analysis/viz_heatmap_strat_delta_diff.py --min-pairs 30       # Delta(rall) - Delta(rnone), paired seeds
-python analysis/count_nash_equilibrium_runs.py --results-dir-name results_exp10
-# then execute analysis/tab_exp_res_pub.ipynb                        # Table 2: "3 Rules" vs "3 Rules with Reset"
-python analysis/viz_reset_exp10_12.py                                # line figures + CSV tables for exp10, exp11, exp12
-```
-
-Outputs: `analysis/figures/heatmaps_k_mu_by_n_pub_exp10/`,
-`analysis/figures/heatmaps_strat_diff_exp10/`, `analysis/figures/reset_exp10_12/`,
-`analysis/tables/{baseline_exp10_mu*_k*.tex, exp10_cell_summary.csv, exp11_cell_summary.csv, exp12_cell_summary.csv, delta_diff_results_exp10.csv}`.
-Pre-change copies of the adapted scripts: `archive/2026-12-01_pre_exp10_analysis/`.
+Analysis: one folder per experiment, each with a README that maps every
+output to the script or notebook that makes it —
+[analysis/exp10_seller_reset_main/](analysis/exp10_seller_reset_main/README.md)
+(Table 2, Figs. 6–10, 16, 17 of the revision),
+[analysis/exp11_reset_mixed_n3/](analysis/exp11_reset_mixed_n3/README.md),
+[analysis/exp12_reset_target_pm/](analysis/exp12_reset_target_pm/README.md).
+Shared helpers stay in `analysis/`: `run_summary.py` (cached per-run summary,
+`data/analysis_cache/`), `check_results_integrity.py` (download check),
+`count_nash_equilibrium_runs.py`. Index of the whole folder:
+[analysis/README.md](analysis/README.md).
 
 ### exp01 — Early exploratory study
 `experiments/exp01_initial_study.py` — first-pass batch runs over a few
@@ -282,6 +275,11 @@ strategy sets at fixed `mu`. Superseded by exp02; kept for reference only.
 ---
 
 ## 4. Replicating the paper's figures and tables
+
+This section covers the submitted paper (exp02 data). For the revision's
+versions of Table 2 and Figs. 6–10, 16, 17 see
+[analysis/exp10_seller_reset_main/README.md](analysis/exp10_seller_reset_main/README.md);
+[analysis/README.md](analysis/README.md) indexes every analysis folder.
 
 The pipeline is always: **run experiment → Parquet in `data/` → analysis
 script/notebook → figure/table file**. Everything below assumes the working
@@ -326,13 +324,11 @@ PRICING_MARL_FILTER_K=30 python experiments/exp02_heatmap_scan.py  # → K=30 qt
 # 2. K-heterogeneity extension
 python experiments/exp04_fix_k_choice.py                     # → data/results_exp04
 
-# 3. Figures / tables (submitted paper; since 2026-12-01 these scripts default to
-#    the revision data in data/results_exp10, so name the paper folder explicitly)
-python analysis/viz_heatmap_k_mu_by_n_pub.py --results-dir-name results      # Figs 6, 7, 9, 16, 17
-python analysis/viz_heatmap_strat_delta_diff.py --results-dir-name results   # Fig 8
+# 3. Figures / tables
+python analysis/viz_heatmap_k_mu_by_n_pub.py                 # Figs 6, 7, 9, 16, 17
+python analysis/viz_heatmap_strat_delta_diff.py              # Fig 8
 python analysis/count_nash_equilibrium_runs.py               # Table 2 inputs
-# then execute: analysis/tab_exp_res_pub.ipynb               # Table 2 (LaTeX); set RESULTS_DIR_NAME,
-#               NASH_SUMMARY_NAME and RULESET_SOURCE = "paper" in its first code cell
+# then execute: analysis/tab_exp_res_pub.ipynb               # Table 2 (LaTeX)
 #               analysis/viz_history.ipynb                   # Fig 10
 #               analysis/visualize_physics.ipynb             # Fig 5
 #               analysis/robust_exp04_fix_K_action/desc_exp04_fix_k_action_overview.ipynb  # Figs 11/18/19

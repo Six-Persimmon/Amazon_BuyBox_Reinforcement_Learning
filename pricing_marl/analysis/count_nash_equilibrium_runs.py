@@ -333,7 +333,11 @@ def evaluate_run_task(
     }
 
 
-def discover_run_tasks(results_root: Path) -> list[RunTask]:
+def discover_run_tasks(
+    results_root: Path,
+    only_k: list[int] | None = None,
+    only_mu: list[float] | None = None,
+) -> list[RunTask]:
     tasks = []
     for experiment_dir in sorted(p for p in results_root.iterdir() if p.is_dir()):
         match = EXPERIMENT_DIR_PATTERN.match(experiment_dir.name)
@@ -343,6 +347,11 @@ def discover_run_tasks(results_root: Path) -> list[RunTask]:
         strategy_label = match.group("strategy_label")
         mu = float(match.group("mu"))
         K = int(float(match.group("K")))
+        # Optional filters (2026-12-05): check only some K / mu, e.g. the Table 2 slice.
+        if only_k is not None and K not in only_k:
+            continue
+        if only_mu is not None and not any(abs(mu - m) < 1e-9 for m in only_mu):
+            continue
 
         for n_dir in sorted(p for p in experiment_dir.iterdir() if p.is_dir() and p.name.startswith("N_")):
             N = int(n_dir.name.split("_", maxsplit=1)[1])
@@ -421,23 +430,40 @@ def parse_args() -> argparse.Namespace:
         default=1e-3,
         help="Tolerance used in the same/lower profit comparison.",
     )
+    parser.add_argument(
+        "--k",
+        default=None,
+        help="Comma-separated K values to check (default: all). Adds a _k<...> suffix to the default output name.",
+    )
+    parser.add_argument(
+        "--mu",
+        default=None,
+        help="Comma-separated mu values to check (default: all). Adds a _mu<...> suffix to the default output name.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     results_root = get_results_root(args.results_dir_name)
+    only_k = [int(x) for x in args.k.split(",")] if args.k else None
+    only_mu = [float(x) for x in args.mu.split(",")] if args.mu else None
+    suffix = ""
+    if only_k is not None:
+        suffix += "_k" + "-".join(str(k) for k in only_k)
+    if only_mu is not None:
+        suffix += "_mu" + "-".join(f"{m:g}" for m in only_mu)
     output_path = (
         Path(args.output)
         if args.output is not None
         else PRICING_ROOT
         / "analysis"
         / "tables"
-        / f"nash_equilibrium_summary_{args.results_dir_name}.csv"
+        / f"nash_equilibrium_summary_{args.results_dir_name}{suffix}.csv"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    tasks = discover_run_tasks(results_root)
+    tasks = discover_run_tasks(results_root, only_k=only_k, only_mu=only_mu)
     if not tasks:
         raise RuntimeError(f"No run tasks found under {results_root}")
 

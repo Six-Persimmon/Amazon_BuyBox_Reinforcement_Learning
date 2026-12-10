@@ -1,22 +1,6 @@
-"""
-Publication heatmaps (K x mu, one figure per N and per arm): Delta, average
-lowest price, rule shares, price instability.
-
-2026-12-01: reads any results folder through the cached per-run summary
-(analysis/run_summary.py) instead of re-reading every parquet file, and
-recognizes the seller-level reset arms of exp10-exp12.
-
-    python analysis/viz_heatmap_k_mu_by_n_pub.py                       # exp10 (default)
-    python analysis/viz_heatmap_k_mu_by_n_pub.py --results-dir-name results        # submitted-paper data
-    python analysis/viz_heatmap_k_mu_by_n_pub.py --rounds 30 --min-runs 30         # complete cells only
-
-Figures go to analysis/figures/heatmaps_k_mu_by_n_pub            (results)
-              analysis/figures/heatmaps_k_mu_by_n_pub_<exp>       (results_<exp>)
-File names: heatmap_<metric>_<arm>_N<N>.png, arm = 3strats / 4strats / rnone / rall / ...
-"""
-import argparse
 import sys
 from pathlib import Path
+import re
 import pandas as pd
 import numpy as np
 import seaborn as sns
@@ -28,10 +12,8 @@ from datetime import datetime
 # Project Root
 project_root = Path(__file__).resolve().parent.parent
 sys.path.append(str(project_root))
-sys.path.append(str(Path(__file__).resolve().parent))
 
 from src.strategies import ID_TO_NAME, ACT_UNDERCUT, ACT_MATCH, ACT_ABOVE, ACT_UNDER_RESET
-from run_summary import load_run_summary, cell_summary, arm_label
 
 # --- Global color map ---
 ACTION_COLOR_MAP = {
@@ -40,27 +22,131 @@ ACTION_COLOR_MAP = {
     ACT_ABOVE: "#2ecc71",     # Green
     ACT_UNDER_RESET: "#9b59b6"  # Purple
 }
+MAX_ACTION_ID = 4
+EVAL_RUN_FILE_RE = re.compile(r"^run_\d+\.parquet$")
 
 
-def figure_dir_for(results_dir_name: str, base: str = "heatmaps_k_mu_by_n_pub") -> Path:
-    suffix = "" if results_dir_name == "results" else "_" + results_dir_name.replace("results_", "")
-    return project_root / "analysis" / "figures" / f"{base}{suffix}"
+def _list_eval_parquet_files(n_dir: Path):
+    return sorted(
+        p for p in n_dir.glob("run_*.parquet")
+        if EVAL_RUN_FILE_RE.match(p.name)
+    )
 
 
-def load_all_heatmap_data(results_dir_name="results_exp10", rounds=None, min_runs=1):
-    """One row per (arm, N, mu, K): avg_delta, avg_price, price_std, share_<rule id>, n_runs."""
-    runs = load_run_summary(results_dir_name)
-    if runs.empty:
+def load_all_heatmap_data():
+    results_dir = project_root / "data" / "results"
+    if not results_dir.exists():
+        print(f"ERROR: Directory {results_dir} does not exist!")
         return pd.DataFrame()
-    if rounds is not None:
-        runs = runs[runs["run_id"] < rounds]
-    cells = cell_summary(runs)
-    incomplete = cells[cells["n_runs"] < min_runs]
-    if len(incomplete):
-        print(f"Dropping {len(incomplete)} cells with fewer than {min_runs} runs.")
-    cells = cells[cells["n_runs"] >= min_runs].copy()
-    print("Runs per cell:", cells.groupby("arm")["n_runs"].agg(["min", "max", "count"]).to_dict("index"))
-    return cells
+
+    summary_records = []
+    exp_dirs = sorted([d for d in results_dir.iterdir() if d.is_dir()])
+    print(f"Found {len(exp_dirs)} experiment folders. Scanning...")
+
+    for _, exp_dir in enumerate(exp_dirs):
+        n_dirs = sorted([d for d in exp_dir.iterdir() if d.is_dir() and d.name.startswith("N_")])
+        if not n_dirs:
+            continue
+
+        for n_dir in n_dirs:
+            # Config Search
+            config_files = list(n_dir.glob("Config_*.json"))
+            if not config_files:
+                candidate = exp_dir / f"Config_{n_dir.name}.json"
+                if candidate.exists():
+                    config_files = [candidate]
+            if not config_files:
+                continue
+
+            # Parquet Search
+            parquet_files = _list_eval_parquet_files(n_dir)
+            if not parquet_files:
+                continue
+
+            try:
+                import json
+
+                with open(config_files[0], "r") as f:
+                    cfg = json.load(f)
+
+                N = cfg.get("num_sellers")
+                mu = cfg.get("mu")
+                K = cfg.get("K")
+
+                # Count action shares across runs
+                action_counts_global = {aid: 0 for aid in range(MAX_ACTION_ID + 1)}
+                total_steps = 0
+
+                run_metrics = []
+                for pf in parquet_files:
+                    try:
+                        df = pd.read_parquet(pf)
+                        m, run_counts, run_len = compute_metrics_for_run(df)
+                        run_metrics.append(m)
+
+                        total_steps += run_len
+                        for aid, count in run_counts.items():
+                            action_counts_global[aid] += count
+                    except Exception:
+                        pass
+
+                if run_metrics:
+                    df_runs = pd.DataFrame(run_metrics)
+                    avg_metrics = df_runs.mean()
+
+                    # Action shares
+                    action_shares = {}
+                    if total_steps > 0:
+                        for aid, count in action_counts_global.items():
+                            action_shares[f"share_{aid}"] = count / total_steps
+                    else:
+                        for aid in range(MAX_ACTION_ID + 1):
+                            action_shares[f"share_{aid}"] = 0.0
+
+                    record = {
+                        "Experiment": exp_dir.name,
+                        "N": N,
+                        "mu": mu,
+                        "K": K,
+                        "avg_delta": avg_metrics["delta"],
+                        "price_std": avg_metrics["price_std"],
+                        "avg_price": avg_metrics["avg_price"],
+                        **action_shares,
+                    }
+                    summary_records.append(record)
+
+            except Exception as e:
+                print(f"  [ERROR] processing {n_dir.name}: {e}")
+
+    return pd.DataFrame(summary_records)
+
+
+def compute_metrics_for_run(df):
+    if df.empty:
+        return {}, {}, 0
+
+    avg_delta = df["delta"].mean()
+    price_seq = df["price_min"].values
+    avg_price = np.mean(price_seq)
+    price_std = np.std(price_seq)
+
+    # Action Counting
+    act_cols = [c for c in df.columns if c.startswith("a_")]
+    if not act_cols:
+        return {}, {}, 0
+
+    all_actions = df[act_cols].values.flatten()
+    all_actions = all_actions[~np.isnan(all_actions)]
+    total_count = len(all_actions)
+
+    unique, counts = np.unique(all_actions, return_counts=True)
+    action_counts = dict(zip(unique.astype(int), counts))
+
+    return {
+        "delta": avg_delta,
+        "price_std": price_std,
+        "avg_price": avg_price,
+    }, action_counts, total_count
 
 
 def draw_fixed_order_action_heatmap(ax, df_n, mu_values, k_values, valid_actions):
@@ -134,29 +220,32 @@ def draw_fixed_order_action_heatmap(ax, df_n, mu_values, k_values, valid_actions
     )
 
 
-def plot_heatmaps(df_summary, results_dir_name="results_exp10"):
+def plot_heatmaps(df_summary):
     sns.set_context("talk")
     plt.rcParams.update({"font.size": 12})
     df_summary = df_summary[~np.isclose(df_summary["mu"], 0.01)].copy()
 
-    unique_Ns = sorted(df_summary["N"].unique())
-    unique_arms = sorted(df_summary["arm"].unique())
+    df_summary["Strategy_Set"] = df_summary["Experiment"].apply(
+        lambda x: "4 Strategies" if "4strats" in x else "3 Strategies"
+    )
 
-    fig_dir = figure_dir_for(results_dir_name)
+    unique_Ns = sorted(df_summary["N"].unique())
+    unique_Strats = df_summary["Strategy_Set"].unique()
+
+    fig_dir = project_root / "analysis" / "figures" / "heatmaps_k_mu_by_n_pub"
     fig_dir.mkdir(parents=True, exist_ok=True)
     print(f"Saving figures to {fig_dir} ...")
 
     count = 0
-    for arm in unique_arms:
-        df_strat = df_summary[df_summary["arm"] == arm]
+    for strat_label in unique_Strats:
+        df_strat = df_summary[df_summary["Strategy_Set"] == strat_label]
 
-        # Seller-level reset arms (rnone, rall, r100, ...) all have the three plain
-        # rules; only the legacy 4-rule arm has Undercut+Reset as a separate rule.
-        valid_actions = [ACT_UNDERCUT, ACT_MATCH, ACT_ABOVE]
-        if "4strats" in arm:
-            valid_actions.append(ACT_UNDER_RESET)
-        rules_label = {"3strats": "3 Rules Set", "4strats": "4 Rules Set"}.get(arm, arm_label(arm))
-        safe_label = arm
+        if "3 Strategies" in strat_label:
+            valid_actions = [ACT_UNDERCUT, ACT_MATCH, ACT_ABOVE]
+            rules_label = "3 Rules Set"
+        else:
+            valid_actions = [ACT_UNDERCUT, ACT_MATCH, ACT_ABOVE, ACT_UNDER_RESET]
+            rules_label = "4 Rules Set"
 
         for n in unique_Ns:
             df_n = df_strat[df_strat["N"] == n]
@@ -170,6 +259,8 @@ def plot_heatmaps(df_summary, results_dir_name="results_exp10"):
 
                 mu_values = sorted(df_n["mu"].unique())
                 k_values = sorted(df_n["K"].unique())
+
+                safe_label = "4strats" if "4 Strategies" in strat_label else "3strats"
 
                 # 1) Collusion Index
                 fig, ax = plt.subplots(1, 1, figsize=(8, 6))
@@ -244,19 +335,12 @@ def plot_heatmaps(df_summary, results_dir_name="results_exp10"):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="K x mu heatmaps per N and arm.")
-    parser.add_argument("--results-dir-name", default="results_exp10",
-                        help="Folder under data/ (results_exp10, results_exp11, results, ...).")
-    parser.add_argument("--rounds", type=int, default=None, help="Use only run ids below this number.")
-    parser.add_argument("--min-runs", type=int, default=1, help="Drop cells with fewer runs than this.")
-    args = parser.parse_args()
-
     start_time = time.time()
     print("Loading heatmap data...")
     print(f"Start time: {datetime.now().isoformat(timespec='seconds')}")
-    df = load_all_heatmap_data(args.results_dir_name, rounds=args.rounds, min_runs=args.min_runs)
+    df = load_all_heatmap_data()
     if not df.empty:
-        plot_heatmaps(df, args.results_dir_name)
+        plot_heatmaps(df)
         print("All heatmaps generated.")
     else:
         print("No data found.")

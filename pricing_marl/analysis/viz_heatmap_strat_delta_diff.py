@@ -1,128 +1,169 @@
-"""
-Difference heatmaps (K x mu, one figure per N): Delta(arm B) - Delta(arm A).
-
-2026-12-01: reads any results folder through the cached per-run summary
-(analysis/run_summary.py); default comparison is the seller-level reset
-contrast of exp10, "3 rules with reset" (rall) minus "3 rules" (rnone), on
-paired seeds (only run ids present in both arms of a cell are used).
-
-    python analysis/viz_heatmap_strat_delta_diff.py                                   # exp10: rall - rnone
-    python analysis/viz_heatmap_strat_delta_diff.py --results-dir-name results        # paper: 4strats - 3strats
-    python analysis/viz_heatmap_strat_delta_diff.py --min-pairs 30                    # complete cells only
-
-Figures: analysis/figures/heatmaps_strat_diff          (results)
-         analysis/figures/heatmaps_strat_diff_<exp>    (results_<exp>)
-Table:   analysis/tables/delta_diff_<results_dir_name>.csv
-"""
-import argparse
 import sys
 from pathlib import Path
+import re
 import pandas as pd
 import numpy as np
 import seaborn as sns
 import matplotlib.pyplot as plt
 import time
+from datetime import datetime
 
 # Project Root
 project_root = Path(__file__).resolve().parent.parent
 sys.path.append(str(project_root))
-sys.path.append(str(Path(__file__).resolve().parent))
 
-from run_summary import load_run_summary, paired_runs, arm_label
-
-# default (baseline arm A, treatment arm B) per results folder
-DEFAULT_ARMS = {
-    "results": ("3strats", "4strats"),
-    "result_K30_qtable": ("3strats", "4strats"),
-    "results_exp10": ("rnone", "rall"),
-}
+EVAL_RUN_FILE_RE = re.compile(r"^run_\d+\.parquet$")
 
 
-def figure_dir_for(results_dir_name: str) -> Path:
-    suffix = "" if results_dir_name == "results" else "_" + results_dir_name.replace("results_", "")
-    return project_root / "analysis" / "figures" / f"heatmaps_strat_diff{suffix}"
-
-
-def load_diff_data(results_dir_name, arm_a, arm_b, rounds=None, min_pairs=1):
-    """One row per (N, mu, K): mean Delta in each arm on paired seeds, their difference, and a paired SE."""
-    runs = load_run_summary(results_dir_name)
-    if runs.empty:
-        return pd.DataFrame()
-    if rounds is not None:
-        runs = runs[runs["run_id"] < rounds]
-    paired = paired_runs(runs, arm_a, arm_b)
-    if paired.empty:
-        return pd.DataFrame()
-    wide = paired.pivot_table(index=["N", "mu", "K", "run_id"], columns="arm", values="delta").reset_index()
-    wide["diff"] = wide[arm_b] - wide[arm_a]
-    cells = wide.groupby(["N", "mu", "K"], as_index=False).agg(
-        n_pairs=("diff", "count"),
-        delta_a=(arm_a, "mean"),
-        delta_b=(arm_b, "mean"),
-        diff=("diff", "mean"),
-        diff_sd=("diff", "std"),
+def _list_eval_parquet_files(n_dir: Path):
+    return sorted(
+        p for p in n_dir.glob("run_*.parquet")
+        if EVAL_RUN_FILE_RE.match(p.name)
     )
-    cells["diff_se"] = cells["diff_sd"] / np.sqrt(cells["n_pairs"])
-    dropped = int((cells["n_pairs"] < min_pairs).sum())
-    if dropped:
-        print(f"Dropping {dropped} cells with fewer than {min_pairs} paired runs.")
-    cells = cells[cells["n_pairs"] >= min_pairs].copy()
-    print(f"Paired runs per cell: min {cells['n_pairs'].min()}, max {cells['n_pairs'].max()}, cells {len(cells)}")
-    return cells
 
 
-def plot_diff_heatmaps(cells, results_dir_name, arm_a, arm_b):
+def load_all_heatmap_data():
+    results_dir = project_root / "data" / "results"
+    if not results_dir.exists():
+        print(f"ERROR: Directory {results_dir} does not exist!")
+        return pd.DataFrame()
+
+    summary_records = []
+    exp_dirs = sorted([d for d in results_dir.iterdir() if d.is_dir()])
+    print(f"Found {len(exp_dirs)} experiment folders. Scanning for Delta Diff analysis...")
+
+    for i, exp_dir in enumerate(exp_dirs):
+        n_dirs = sorted([d for d in exp_dir.iterdir() if d.is_dir() and d.name.startswith("N_")])
+        if not n_dirs: continue
+            
+        for n_dir in n_dirs:
+            # Config Search
+            config_files = list(n_dir.glob("Config_*.json"))
+            if not config_files:
+                candidate = exp_dir / f"Config_{n_dir.name}.json"
+                if candidate.exists(): config_files = [candidate]
+            if not config_files: continue
+            
+            # Parquet Search
+            parquet_files = _list_eval_parquet_files(n_dir)
+            if not parquet_files: continue
+
+            try:
+                import json
+                with open(config_files[0], 'r') as f:
+                    cfg = json.load(f)
+                
+                N = cfg.get('num_sellers')
+                mu = cfg.get('mu')
+                K = cfg.get('K')
+                
+                deltas = []
+                for pf in parquet_files:
+                    try:
+                        # Only reading delta column for speed
+                        df = pd.read_parquet(pf, columns=['delta']) 
+                        if not df.empty:
+                            deltas.append(df['delta'].mean())
+                    except: pass 
+
+                if deltas:
+                    avg_delta = np.mean(deltas)
+                    record = {
+                        "Experiment": exp_dir.name,
+                        "N": N, "mu": mu, "K": K,
+                        "avg_delta": avg_delta
+                    }
+                    summary_records.append(record)
+            
+            except Exception as e:
+                print(f"  [ERROR] processing {n_dir.name}: {e}")
+
+    return pd.DataFrame(summary_records)
+
+def plot_diff_heatmaps(df_summary):
     sns.set_context("talk")
     plt.rcParams.update({'font.size': 12})
-    cells = cells[~np.isclose(cells['mu'], 0.01)].copy()
-    label_a, label_b = arm_label(arm_a), arm_label(arm_b)
+    df_summary = df_summary[~np.isclose(df_summary['mu'], 0.01)].copy()
+    
+    # Define Strategy Sets based on Experiment name
+    # "4 Strategies" if "4strats" in x
+    df_summary['Strategy_Set'] = df_summary['Experiment'].apply(
+        lambda x: "4strats" if "4strats" in x else "3strats"
+    )
+    
+    unique_Ns = sorted(df_summary['N'].unique())
 
-    fig_dir = figure_dir_for(results_dir_name)
+    # Create output directory
+    fig_dir = project_root / "analysis" / "figures" / "heatmaps_strat_diff"
     fig_dir.mkdir(parents=True, exist_ok=True)
     print(f"Saving figures to {fig_dir} ...")
 
-    # one common color scale across N so the figures can be compared
-    limit = max(0.1, float(cells["diff"].abs().max()))
-
     count = 0
-    for n in sorted(cells['N'].unique()):
-        df_n = cells[cells['N'] == n]
-        if df_n.empty:
+    for n in unique_Ns:
+        df_n = df_summary[df_summary['N'] == n]
+        if df_n.empty: continue
+        
+        # Split into 3 vs 4 strategies
+        df_3 = df_n[df_n['Strategy_Set'] == '3strats']
+        df_4 = df_n[df_n['Strategy_Set'] == '4strats']
+        
+        if df_3.empty or df_4.empty:
+            print(f"Skipping N={n}: Missing data for comparison (Has 3strats: {not df_3.empty}, Has 4strats: {not df_4.empty})")
             continue
-        try:
-            pivot_diff = df_n.pivot(index="K", columns="mu", values="diff").sort_index(ascending=False)
 
+        try:
+            # Pivot table: K (rows) x mu (columns)
+            # Duplicate entries for (K, mu) are not expected per strategy set per N, 
+            # but if they exist, pivot will raise error. We can use pivot_table with aggregation.
+            pivot_3 = df_3.pivot_table(index="K", columns="mu", values="avg_delta", aggfunc='mean')
+            pivot_4 = df_4.pivot_table(index="K", columns="mu", values="avg_delta", aggfunc='mean')
+            
+            # Align indices and columns to ensure subtraction works correctly
+            all_K = sorted(list(set(pivot_3.index) | set(pivot_4.index)), reverse=True)
+            all_mu = sorted(list(set(pivot_3.columns) | set(pivot_4.columns)))
+            
+            pivot_3 = pivot_3.reindex(index=all_K, columns=all_mu)
+            pivot_4 = pivot_4.reindex(index=all_K, columns=all_mu)
+            
+            # Calculate Diff: 4strats - 3strats
+            pivot_diff = pivot_4 - pivot_3
+            
+            # Plot setup
             plt.figure(figsize=(12, 10))
+            
+            # Create title
             plt.title(
-                f"$\\Delta$ difference: {label_b} $-$ {label_a} | N={n}\n"
-                f"Values < 0: adding reset lowers profits. Values > 0: reset raises profits."
-                if arm_b.startswith("rall") else
-                f"Delta Difference ({arm_b} - {arm_a}) | N={n}\n"
-                f"Values > 0: {arm_b} is more collusive. Values < 0: {arm_a} is more collusive.",
+                f"Delta Difference (4strats - 3strats) | N={n}\n"
+                f"Values > 0: 4strats is more collusive. Values < 0: 3strats is more collusive.", 
                 fontsize=16, pad=20
             )
+            
+            # Heatmap with Diverging Colormap centered at 0
+            # vmin/vmax can be set to be symmetric if desired, generally let seaborn infer or fix range -0.5 to 0.5
+            max_abs = max(abs(pivot_diff.min().min()), abs(pivot_diff.max().max()))
+            limit = max(0.1, max_abs) # ensure at least some range
+            
             sns.heatmap(
-                pivot_diff,
-                annot=True,
-                fmt=".2f",
-                cmap="coolwarm",
-                center=0,
+                pivot_diff, 
+                annot=True, 
+                fmt=".2f", 
+                cmap="coolwarm", 
+                center=0, 
                 vmin=-limit,
                 vmax=limit,
-                square=True,
-                linewidths=.5,
-                cbar_kws={'label': f'Delta ({arm_b}) - Delta ({arm_a})'}
+                square=True, 
+                linewidths=.5, 
+                cbar_kws={'label': 'Delta (4strats) - Delta (3strats)'}
             )
-            plt.xlabel("$\\mu$")
-            plt.ylabel("K")
+            
             plt.tight_layout()
-
+            
             save_path = fig_dir / f"heatmap_delta_diff_N{n}.png"
             plt.savefig(save_path, dpi=150)
             plt.close()
             count += 1
             print(f"Generated diff heatmap for N={n}")
-
+            
         except Exception as e:
             print(f"Error plotting N={n}: {e}")
             import traceback
@@ -130,32 +171,15 @@ def plot_diff_heatmaps(cells, results_dir_name, arm_a, arm_b):
 
     print(f"Done! Generated {count} difference heatmaps.")
 
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Delta difference heatmaps between two arms.")
-    parser.add_argument("--results-dir-name", default="results_exp10")
-    parser.add_argument("--arm-a", default=None, help="Baseline arm (default depends on the folder).")
-    parser.add_argument("--arm-b", default=None, help="Treatment arm; the figure shows B - A.")
-    parser.add_argument("--rounds", type=int, default=None, help="Use only run ids below this number.")
-    parser.add_argument("--min-pairs", type=int, default=1, help="Drop cells with fewer paired runs.")
-    args = parser.parse_args()
-
-    default_a, default_b = DEFAULT_ARMS.get(args.results_dir_name, ("3strats", "4strats"))
-    arm_a = args.arm_a or default_a
-    arm_b = args.arm_b or default_b
-
     start_time = time.time()
-    print(f"Loading data for Diff Analysis: {arm_b} - {arm_a} in {args.results_dir_name} ...")
-    cells = load_diff_data(args.results_dir_name, arm_a, arm_b, rounds=args.rounds, min_pairs=args.min_pairs)
-    if not cells.empty:
-        table_path = project_root / "analysis" / "tables" / f"delta_diff_{args.results_dir_name}.csv"
-        table_path.parent.mkdir(parents=True, exist_ok=True)
-        cells.rename(columns={"delta_a": f"delta_{arm_a}", "delta_b": f"delta_{arm_b}"}).round(4).to_csv(table_path, index=False)
-        print(f"Wrote {table_path}")
-        plot_diff_heatmaps(cells, args.results_dir_name, arm_a, arm_b)
+    print(f"Loading heatmap data for Diff Analysis...")
+    df = load_all_heatmap_data()
+    if not df.empty:
+        plot_diff_heatmaps(df)
         print("All difference heatmaps generated.")
     else:
-        print("No paired data found.")
-
+        print("No data found.")
+    
     elapsed = time.time() - start_time
     print(f"Total elapsed time: {elapsed/60:.2f} minutes.")
